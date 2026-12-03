@@ -18,15 +18,18 @@ type Config struct {
 	// Passed through to each launched Flight so it can report home.
 	ADSBURL string
 
-	// Which aircraft's schedule this dispatcher flies.
-	AircraftID string
-
 	// Launch settings.
+	Launcher      string        // "docker" (default) or "kubernetes"
 	FlightImage   string        // image to run per leg
 	FlightNetwork string        // docker network to attach legs to (so names resolve)
-	AutoRemove    bool          // remove a leg's container when it exits
+	AutoRemove    bool          // remove a leg's container when it exits (docker)
+	Namespace     string        // kubernetes namespace to launch leg Jobs in ("" = own/default)
+	TTLSeconds    int           // kubernetes ttlSecondsAfterFinished for leg Jobs (0 = keep)
 	HorizonDays   int           // schedule horizon to request (0 = let Operations default)
 	PollInterval  time.Duration // fallback poll of /clock to catch run changes while paused
+	// How often to re-read the run's schedule from Operations, so flights that get
+	// an aircraft later (e.g. after a purchase) are picked up.
+	ScheduleRefresh time.Duration
 
 	ListenAddr string // the dispatcher's own health endpoint
 }
@@ -35,18 +38,21 @@ type Config struct {
 // defaults so a bare `docker run` with the socket mounted works.
 func Load() Config {
 	return Config{
-		NATSURL:       envString("NATS_URL", ""),
-		TickSubject:   envString("SIM_TICK_SUBJECT", "cna.sim.tick"),
-		SimURL:        envString("SIM_URL", "http://simulator:8000"),
-		OperationsURL: envString("OPERATIONS_URL", "http://operations:8080"),
-		ADSBURL:       envString("ADSB_URL", "http://adsb:8080"),
-		AircraftID:    envString("AIRCRAFT_ID", "N100CA"),
-		FlightImage:   envString("FLIGHT_IMAGE", "cloud-native-airlines/flight:local"),
-		FlightNetwork: envString("FLIGHT_NETWORK", ""),
-		AutoRemove:    envBool("FLIGHT_AUTOREMOVE", false),
-		HorizonDays:   envInt("HORIZON_DAYS", 0),
-		PollInterval:  time.Duration(envInt("CLOCK_POLL_SECONDS", 10)) * time.Second,
-		ListenAddr:    envString("LISTEN_ADDR", "0.0.0.0:8080"),
+		NATSURL:         envString("NATS_URL", ""),
+		TickSubject:     envString("SIM_TICK_SUBJECT", "cna.sim.tick"),
+		SimURL:          envString("SIM_URL", "http://simulator:8000"),
+		OperationsURL:   envString("OPERATIONS_URL", "http://operations:8080"),
+		ADSBURL:         envString("ADSB_URL", "http://adsb:8080"),
+		Launcher:        envString("DISPATCHER_LAUNCHER", "docker"),
+		FlightImage:     envString("FLIGHT_IMAGE", "cloud-native-airlines/flight:local"),
+		FlightNetwork:   envString("FLIGHT_NETWORK", ""),
+		AutoRemove:      envBool("FLIGHT_AUTOREMOVE", false),
+		Namespace:       envString("DISPATCHER_NAMESPACE", ""),
+		TTLSeconds:      envInt("FLIGHT_TTL_SECONDS", 300),
+		HorizonDays:     envInt("HORIZON_DAYS", 0),
+		PollInterval:    time.Duration(envInt("CLOCK_POLL_SECONDS", 10)) * time.Second,
+		ScheduleRefresh: time.Duration(envInt("SCHEDULE_REFRESH_SECONDS", 15)) * time.Second,
+		ListenAddr:      envString("LISTEN_ADDR", "0.0.0.0:8080"),
 	}
 }
 

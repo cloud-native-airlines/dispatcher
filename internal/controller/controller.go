@@ -1,7 +1,8 @@
 // Package controller is the dispatcher's brain: it keeps a run's schedule in
-// sync with Operations and launches one Flight per leg as simulated time reaches
-// each leg's scheduled departure. Because the schedule already spaces legs by
-// block + turnaround, launching at departure naturally sequences the tour.
+// sync with Operations and launches one Flight per leg, for every aircraft in the
+// fleet, as simulated time reaches each leg's scheduled departure. Operations
+// decides which aircraft flies which leg; the dispatcher just flies what is
+// assigned (legs with no aircraft are skipped until one is assigned).
 package controller
 
 import (
@@ -40,11 +41,12 @@ type Controller struct {
 	launcher legLauncher
 	log      *slog.Logger
 
-	mu        sync.Mutex
-	runID     string
-	legs      []leg
-	launched  map[string]bool
-	airports  map[string]operations.Airport
+	mu       sync.Mutex
+	runID    string
+	legs     []leg
+	launched map[string]bool
+	airports map[string]operations.Airport
+	lastSync time.Time // wall clock of the last schedule read from Operations
 }
 
 func New(cfg config.Config, ops *operations.Client, l legLauncher, log *slog.Logger) *Controller {
@@ -59,13 +61,18 @@ func (c *Controller) OnClock(ctx context.Context, clock sim.Clock) {
 		return
 	}
 	c.mu.Lock()
-	needRebuild := clock.RunID != c.runID || len(c.legs) == 0
+	needRebuild := clock.RunID != c.runID
 	c.mu.Unlock()
 
 	if needRebuild {
 		if err := c.rebuild(ctx, clock.RunID, clock.SimulatedAt); err != nil {
 			c.log.Error("schedule rebuild failed; will retry", "run_id", clock.RunID, "error", err)
 			return
+		}
+	} else if c.refreshDue() {
+		// Pick up assignments made since we last looked (new aircraft bought, ...).
+		if err := c.syncLegs(ctx, clock.RunID); err != nil {
+			c.log.Warn("schedule refresh failed; keeping the schedule we have", "run_id", clock.RunID, "error", err)
 		}
 	}
 	// Keep the schedule synced even while paused, but only launch legs when the
@@ -76,14 +83,39 @@ func (c *Controller) OnClock(ctx context.Context, clock sim.Clock) {
 	}
 }
 
-// rebuild initializes the run in Operations and loads its schedule for our
-// aircraft, resolving airport coordinates for each leg.
+// rebuild initializes the run in Operations and loads its schedule, starting a
+// fresh launch ledger for the run.
 func (c *Controller) rebuild(ctx context.Context, runID string, start time.Time) error {
 	if err := c.ops.InitRun(ctx, runID, start, c.cfg.HorizonDays); err != nil {
 		return fmt.Errorf("init run: %w", err)
 	}
+	if err := c.syncLegs(ctx, runID); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.runID = runID
+	c.launched = map[string]bool{}
+	c.mu.Unlock()
+	return nil
+}
 
+// refreshDue reports whether it has been long enough since the last schedule read.
+func (c *Controller) refreshDue() bool {
+	if c.cfg.ScheduleRefresh <= 0 {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Since(c.lastSync) >= c.cfg.ScheduleRefresh
+}
+
+// syncLegs loads every assigned flight of the run (all aircraft), resolving
+// airport coordinates for each leg. It leaves the launch ledger alone so legs
+// already launched are not launched again.
+func (c *Controller) syncLegs(ctx context.Context, runID string) error {
+	c.mu.Lock()
 	airports := c.airports
+	c.mu.Unlock()
 	if airports == nil {
 		var err error
 		if airports, err = c.ops.Airports(ctx); err != nil {
@@ -91,13 +123,18 @@ func (c *Controller) rebuild(ctx context.Context, runID string, start time.Time)
 		}
 	}
 
-	instances, err := c.ops.AircraftFlights(ctx, runID, c.cfg.AircraftID)
+	instances, err := c.ops.Flights(ctx, runID)
 	if err != nil {
 		return fmt.Errorf("load schedule: %w", err)
 	}
 
 	legs := make([]leg, 0, len(instances))
+	unassigned := 0
 	for _, in := range instances {
+		if in.AircraftID == "" {
+			unassigned++
+			continue
+		}
 		origin, ok1 := airports[in.OriginCode]
 		dest, ok2 := airports[in.DestinationCode]
 		if !ok1 || !ok2 {
@@ -117,13 +154,15 @@ func (c *Controller) rebuild(ctx context.Context, runID string, start time.Time)
 	}
 
 	c.mu.Lock()
-	c.runID = runID
+	changed := len(legs) != len(c.legs)
 	c.legs = legs
 	c.airports = airports
-	c.launched = map[string]bool{}
+	c.lastSync = time.Now()
 	c.mu.Unlock()
 
-	c.log.Info("schedule loaded", "run_id", runID, "aircraft_id", c.cfg.AircraftID, "legs", len(legs))
+	if changed {
+		c.log.Info("schedule loaded", "run_id", runID, "assigned_legs", len(legs), "unassigned_legs", unassigned)
+	}
 	return nil
 }
 

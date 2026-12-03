@@ -3,3 +3,10 @@
 *.test
 *.out
 coverage.*
+
+# Local secrets and credentials: never commit these
+.env
+.env.*
+!.env.example
+*.pem
+*.key

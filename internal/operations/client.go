@@ -1,5 +1,5 @@
 // Package operations is a client for the Operations control plane: it initializes
-// a run's schedule, reads the aircraft's flight instances, and reads airport
+// a run's schedule, reads the run's flight instances, and reads airport
 // coordinates needed to build each leg's flight plan.
 package operations
 
@@ -29,7 +29,7 @@ type FlightInstance struct {
 	FlightNumber       string    `json:"flight_number"`
 	OriginCode         string    `json:"origin_code"`
 	DestinationCode    string    `json:"destination_code"`
-	AircraftID         string    `json:"aircraft_id"`
+	AircraftID         string    `json:"aircraft_id"` // empty while the flight is unassigned
 	ScheduledDeparture time.Time `json:"scheduled_departure"`
 	ScheduledArrival   time.Time `json:"scheduled_arrival"`
 	Status             string    `json:"status"`
@@ -75,10 +75,11 @@ func (c *Client) InitRun(ctx context.Context, runID string, start time.Time, hor
 	}
 }
 
-// AircraftFlights returns the run's flight instances for one aircraft, ordered by
-// scheduled departure.
-func (c *Client) AircraftFlights(ctx context.Context, runID, aircraftID string) ([]FlightInstance, error) {
-	url := fmt.Sprintf("%s/api/v1/aircraft/%s/flights?run_id=%s", c.baseURL, aircraftID, runID)
+// Flights returns all of the run's flight instances, across the whole fleet,
+// ordered by scheduled departure. Flights with no aircraft yet have an empty
+// AircraftID.
+func (c *Client) Flights(ctx context.Context, runID string) ([]FlightInstance, error) {
+	url := fmt.Sprintf("%s/api/v1/flights?run_id=%s", c.baseURL, runID)
 	var env struct {
 		Flights []FlightInstance `json:"flights"`
 	}

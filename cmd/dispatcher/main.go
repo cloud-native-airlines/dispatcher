@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +21,17 @@ import (
 	"github.com/cloud-native-airlines/dispatcher/internal/sim"
 )
 
+// newLauncher picks the leg-launch backend from config: Kubernetes (one Job per
+// leg) or Docker (one container per leg, the compose default).
+func newLauncher(cfg config.Config) (launcher.Launcher, error) {
+	switch strings.ToLower(cfg.Launcher) {
+	case "kubernetes", "k8s", "kube":
+		return launcher.NewKube(cfg.Namespace, cfg.TTLSeconds)
+	default:
+		return launcher.NewDocker()
+	}
+}
+
 func main() {
 	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 	cfg := config.Load()
@@ -27,9 +39,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	lnch, err := launcher.New()
+	lnch, err := newLauncher(cfg)
 	if err != nil {
-		log.Error("docker launcher error", "error", err)
+		log.Error("launcher error", "launcher", cfg.Launcher, "error", err)
 		os.Exit(1)
 	}
 	defer lnch.Close()
@@ -37,8 +49,8 @@ func main() {
 	ctrl := controller.New(cfg, operations.New(cfg.OperationsURL), lnch, log)
 
 	log.Info("dispatcher starting",
-		"aircraft_id", cfg.AircraftID, "flight_image", cfg.FlightImage,
-		"flight_network", cfg.FlightNetwork, "operations_url", cfg.OperationsURL)
+		"launcher", cfg.Launcher, "flight_image", cfg.FlightImage,
+		"flight_network", cfg.FlightNetwork, "namespace", cfg.Namespace, "operations_url", cfg.OperationsURL)
 
 	// Health endpoint.
 	mux := http.NewServeMux()
